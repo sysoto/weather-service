@@ -11,6 +11,10 @@ ENDPOINT = "tcp://127.0.0.1:5556"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 TIMEOUT = 10
+UNIT_FAHRENHEIT = "F"
+UNIT_CELSIUS = "C"
+VALID_UNITS = (UNIT_FAHRENHEIT, UNIT_CELSIUS)
+UNIT_PARAMS = {UNIT_FAHRENHEIT: "fahrenheit", UNIT_CELSIUS: "celsius"}
 
 
 def geocode(location):
@@ -44,7 +48,6 @@ def geocode(location):
 
 def fetch_temperature(lat, lon, unit):
     """Return the current temperature as a float, or None on failure."""
-    unit_param = "fahrenheit" if unit == "F" else "celsius"
     try:
         resp = requests.get(
             FORECAST_URL,
@@ -52,7 +55,7 @@ def fetch_temperature(lat, lon, unit):
                 "latitude": lat,
                 "longitude": lon,
                 "current_weather": "true",
-                "temperature_unit": unit_param,
+                "temperature_unit": UNIT_PARAMS[unit],
             },
             timeout=TIMEOUT,
         )
@@ -62,29 +65,45 @@ def fetch_temperature(lat, lon, unit):
         return None
 
 
-def handle_request(raw):
-    """Parse a raw ZMQ message and return a response dict."""
+def _parse_request(raw):
+    """Decode raw ZMQ bytes into a dict, or return an error response."""
     try:
         req = json.loads(raw.decode("utf-8"))
     except Exception:
-        return {"success": False, "error": "Request must be valid JSON."}
-
+        return None, {"success": False, "error": "Request must be valid JSON."}
     if not isinstance(req, dict):
-        return {"success": False, "error": "Request must be a JSON object."}
+        return None, {"success": False, "error": "Request must be a JSON object."}
+    return req, None
 
+
+def _validate_request(req):
+    """Validate action, location, and unit fields. Returns (location, unit) or an error response."""
     action = req.get("action", "")
     if action != "get_temperature":
-        return {"success": False, "error": f"Unknown action '{action}'."}
+        return None, None, {"success": False, "error": f"Unknown action '{action}'."}
 
     location = req.get("location", "")
     if not isinstance(location, str) or not location.strip():
-        return {"success": False, "error": "Location is required."}
+        return None, None, {"success": False, "error": "Location is required."}
     location = location.strip()
 
     unit = req.get("unit", "")
-    if not isinstance(unit, str) or unit.upper() not in ("F", "C"):
-        return {"success": False, "error": "Unit must be 'F' or 'C'."}
+    if not isinstance(unit, str) or unit.upper() not in VALID_UNITS:
+        return None, None, {"success": False, "error": f"Unit must be '{UNIT_FAHRENHEIT}' or '{UNIT_CELSIUS}'."}
     unit = unit.upper()
+
+    return location, unit, None
+
+
+def handle_request(raw):
+    """Parse a raw ZMQ message and return a response dict."""
+    req, error = _parse_request(raw)
+    if error:
+        return error
+
+    location, unit, error = _validate_request(req)
+    if error:
+        return error
 
     coords = geocode(location)
     if coords is None:
